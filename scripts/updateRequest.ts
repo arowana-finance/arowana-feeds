@@ -1,3 +1,4 @@
+import hre from 'hardhat';
 import process from 'process';
 import { readFile } from 'fs/promises';
 import {
@@ -8,9 +9,7 @@ import {
     Location,
     CodeLanguage,
 } from '@chainlink/functions-toolkit';
-import { getSigners } from 'ethers-opt/hardhat/fixtures';
-import { getBytes } from 'ethers';
-import { BaseFunctionsConsumer__factory } from '../typechain-types/index.js';
+import { Address, hexToBytes } from 'viem';
 
 const CONSUMER_ADDRESS = process.env.CONSUMER_ADDRESS || '0x52bCA4564b47F8ae73fAD78db32dC3BEA3e5D1c3';
 const SUBSCRIPTION_ID = Number(process.env.SUBSCRIPTION_ID || 395);
@@ -32,11 +31,9 @@ const networkConfigs: Record<number, ChainlinkConfig> = {
 };
 
 async function updateRequest() {
-    const [owner] = await getSigners();
+    const [owner] = await hre.viem.getWalletClients();
 
-    const { provider } = owner;
-
-    const chainId = Number((await provider.getNetwork()).chainId);
+    const chainId = Number(await owner.getChainId());
 
     const { donID, explorerUrl } = networkConfigs[chainId];
 
@@ -59,7 +56,7 @@ async function updateRequest() {
         console.log(`❌ Error during simulation: `, errorString);
     } else {
         const returnType = ReturnType.uint256;
-        if (responseBytesHexstring && getBytes(responseBytesHexstring).length) {
+        if (responseBytesHexstring && hexToBytes(responseBytesHexstring as `0x${string}`).length) {
             const decodedResponse = decodeResult(responseBytesHexstring, returnType);
             console.log(`✅ Decoded response to ${returnType}: `, decodedResponse);
         }
@@ -68,7 +65,11 @@ async function updateRequest() {
     //////// MAKE REQUEST ////////
     console.log('\nMake request...');
 
-    const automatedFunctionsConsumer = BaseFunctionsConsumer__factory.connect(CONSUMER_ADDRESS, owner);
+    const automatedFunctionsConsumer = await hre.viem.getContractAt(
+        'BaseFunctionsConsumer',
+        CONSUMER_ADDRESS as Address,
+        { client: { wallet: owner } },
+    );
 
     // Encode request
 
@@ -80,16 +81,21 @@ async function updateRequest() {
         bytesArgs: [],
     });
 
-    const transaction = await automatedFunctionsConsumer.updateRequest(
+    console.log('Request CBOR (hex):', functionsRequestBytesHexString);
+    console.log(`DON ID: ${donID}`);
+    console.log(`Subscription ID: ${SUBSCRIPTION_ID}`);
+
+    // Send request transaction
+    const transaction = await automatedFunctionsConsumer.write.updateRequest([
         functionsRequestBytesHexString,
         SUBSCRIPTION_ID,
         gasLimit,
         donID,
-    );
+    ]);
 
     // Log transaction details
     console.log(
-        `\n✅ Automated Functions request settings updated! Transaction hash ${transaction.hash} - Check the explorer ${explorerUrl}/tx/${transaction.hash}`,
+        `\n✅ Automated Functions request settings updated! Transaction hash ${transaction} - Check the explorer ${explorerUrl}/tx/${transaction}`,
     );
 }
 

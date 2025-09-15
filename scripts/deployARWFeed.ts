@@ -1,62 +1,77 @@
-import { ZeroAddress, parseUnits, BaseContract, ContractTransactionResponse } from 'ethers';
-import { type SignerWithAddress } from 'ethers-opt';
-import { getSigners } from 'ethers-opt/hardhat/fixtures';
+import hre from 'hardhat';
+import {
+    type Address,
+    type Hex,
+    type WalletClient,
+    encodeFunctionData,
+    getContract,
+    parseGwei,
+    zeroAddress,
+} from 'viem';
 import { Logger } from 'logger-chain';
-import { ARWFeed__factory, InitializableProxy__factory } from '../typechain-types/index.js';
 
 const ARW_SYMBOL = 'ARW';
-const ARW_ADDRESS = ZeroAddress;
+const ARW_ADDRESS = zeroAddress;
 
 const CHAINLINK_ROUTER = '0x234a5fb5Bd614a7AA2FfAB244D603abFA0Ac5C5C';
 const UPKEEP_INTERVAL = 60;
 const UPKEEP_RATE_INTERVAL = 3600;
 const UPKEEP_RATE_CAP = 2;
-const MAX_BASE_GAS_PRICE = parseUnits('1', 'gwei');
+
+const MAX_BASE_GAS_PRICE = parseGwei('1');
 const UPDATE_INTERVAL = 3600;
 
 const logger = new Logger();
 
-async function logDeploy(contractName: string, contract: BaseContract) {
-    logger.debug(
-        'Deploy',
-        `${contractName}: ${contract.target} (hash: ${(await contract.deploymentTransaction()?.wait())?.hash})`,
-    );
+async function logDeploy(name: string, address: Address) {
+    logger.debug('Deploy', `${name}: ${address}`);
 }
 
-async function logTx(txName: string, tx: Promise<ContractTransactionResponse>) {
-    logger.debug('Tx', `${txName} (hash: ${(await (await tx).wait())?.hash})`);
+async function logTx(name: string, txHashPromise: Promise<Hex>) {
+    const publicClient = await hre.viem.getPublicClient();
+    const hash = await txHashPromise;
+    const receipt = await publicClient.waitForTransactionReceipt({ hash });
+    logger.debug('Tx', `${name} (hash: ${receipt.transactionHash})`);
 }
 
-async function deployPriceFeed(owner: SignerWithAddress) {
-    const arwFeedImplementation = await new ARWFeed__factory(owner).deploy();
-    await logDeploy('ARWFeedImplementation', arwFeedImplementation);
+async function deployPriceFeed(owner: WalletClient) {
+    const arwFeedImplementation = await hre.viem.deployContract('ARWFeed', []);
+    await logDeploy('ARWFeedImplementation', arwFeedImplementation.address);
 
-    const arwFeedProxy = await new InitializableProxy__factory(owner).deploy();
-    await logDeploy('ARWFeedProxy', arwFeedProxy);
+    const arwFeedProxy = await hre.viem.deployContract('InitializableProxy', []);
+    await logDeploy('ARWFeedProxy', arwFeedProxy.address);
 
-    const arwFeed = ARWFeed__factory.connect(arwFeedProxy.target as string, owner);
+    const arwFeed = getContract({
+        address: arwFeedProxy.address,
+        abi: arwFeedImplementation.abi,
+        client: owner,
+    });
+
+    const initData = encodeFunctionData({
+        abi: arwFeedImplementation.abi,
+        functionName: 'initializeARWFeedInfo',
+        args: [
+            owner.account!.address,
+            ARW_ADDRESS,
+            `${ARW_SYMBOL} / USD`,
+            CHAINLINK_ROUTER,
+            zeroAddress,
+            BigInt(UPKEEP_INTERVAL),
+            BigInt(UPKEEP_RATE_INTERVAL),
+            BigInt(UPKEEP_RATE_CAP),
+            BigInt(MAX_BASE_GAS_PRICE),
+            BigInt(UPDATE_INTERVAL),
+        ],
+    });
 
     await logTx(
         'Initialize Price Feed',
-        arwFeedProxy.initializeProxy(
+        arwFeedProxy.write.initializeProxy([
             `${ARW_SYMBOL} Price Feed`,
-            owner.address,
-            arwFeedImplementation.target,
-            (
-                await arwFeedImplementation.initializeARWFeedInfo.populateTransaction(
-                    owner.address,
-                    ARW_ADDRESS,
-                    `${ARW_SYMBOL} / USD`,
-                    CHAINLINK_ROUTER,
-                    ZeroAddress,
-                    UPKEEP_INTERVAL,
-                    UPKEEP_RATE_INTERVAL,
-                    UPKEEP_RATE_CAP,
-                    MAX_BASE_GAS_PRICE,
-                    UPDATE_INTERVAL,
-                )
-            ).data,
-        ),
+            owner.account!.address,
+            arwFeedImplementation.address,
+            initData,
+        ]),
     );
 
     return {
@@ -66,13 +81,14 @@ async function deployPriceFeed(owner: SignerWithAddress) {
 }
 
 async function deploy() {
-    const [owner] = await getSigners();
+    const wallets = await hre.viem.getWalletClients();
+    const [owner] = wallets;
 
     const { arwFeed, arwFeedImplementation } = await deployPriceFeed(owner);
 
     console.log({
-        arwFeed: arwFeed.target,
-        arwFeedImplementation: arwFeedImplementation.target,
+        arwFeed: arwFeed.address,
+        arwFeedImplementation: arwFeedImplementation.address,
     });
 }
 

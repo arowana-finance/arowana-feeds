@@ -1,94 +1,76 @@
-// Imports
-const ethers = await import('npm:ethers@6.15.0');
-const ethersOpt = await import('npm:ethers-opt@1.0.7');
+import { createPublicClient, http, encodePacked, parseUnits, hexToBytes } from 'viem';
 
-const VWAP_PRICE_URL = 'https://raw.githubusercontent.com/arowana-finance/arowana-data/main/arw_price/price_vwap.jsonl';
+const VWAP_PRICE_URL =
+    'https://raw.githubusercontent.com/arowana-finance/arowana-data/main/arw_price/price_vwap.jsonl';
 const RPC_URL = 'https://sepolia-rollup.arbitrum.io/rpc';
 const CONTRACT_ADDRESS = '0x52bCA4564b47F8ae73fAD78db32dC3BEA3e5D1c3';
 const ORACLE_DECIMALS = 8;
 
 const abi = [
     {
-        "inputs": [],
-        "name": "latestAnswer",
-        "outputs": [
+        inputs: [],
+        name: 'latestAnswer',
+        outputs: [
             {
-                "internalType": "int256",
-                "name": "",
-                "type": "int256"
-            }
+                internalType: 'int256',
+                name: '',
+                type: 'int256',
+            },
         ],
-        "stateMutability": "view",
-        "type": "function"
+        stateMutability: 'view',
+        type: 'function',
     },
     {
-        "inputs": [],
-        "name": "latestRound",
-        "outputs": [
+        inputs: [],
+        name: 'latestRound',
+        outputs: [
             {
-                "internalType": "uint256",
-                "name": "",
-                "type": "uint256"
-            }
+                internalType: 'uint256',
+                name: '',
+                type: 'uint256',
+            },
         ],
-        "stateMutability": "view",
-        "type": "function"
+        stateMutability: 'view',
+        type: 'function',
     },
     {
-        "inputs": [],
-        "name": "latestTimestamp",
-        "outputs": [
+        inputs: [],
+        name: 'latestTimestamp',
+        outputs: [
             {
-                "internalType": "uint256",
-                "name": "",
-                "type": "uint256"
-            }
+                internalType: 'uint256',
+                name: '',
+                type: 'uint256',
+            },
         ],
-        "stateMutability": "view",
-        "type": "function"
-    }
-]
+        stateMutability: 'view',
+        type: 'function',
+    },
+];
 
 function parseJSONL(jsonl) {
-    // Split string into lines (handles both \n and \r\n)
-    const lines = jsonl.split(/\r?\n/);
-    // Parse each line and filter out empty ones
-    return lines
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0)
-        .map((line) => JSON.parse(line));
-}
-
-// Chainlink Functions compatible Ethers JSON RPC provider class
-// (this is required for making Ethers RPC calls with Chainlink Functions)
-class FunctionsJsonRpcProvider extends ethersOpt.Provider {
-  constructor(url) {
-    super(url);
-    this.url = url;
-  }
-
-  async _send(payload) {
-    const resp = await fetch(this.url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-
-    const result = await resp.json();
-
-    return !Array.isArray(result) ? [result] : result;
-  }
+    return jsonl
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => JSON.parse(l));
 }
 
 function chunk(arr, size) {
     return [...Array(Math.ceil(arr.length / size))].map((_, i) => arr.slice(size * i, size + size * i));
 }
 
-const provider = new FunctionsJsonRpcProvider(RPC_URL);
-const dataFeed = new ethers.Contract(CONTRACT_ADDRESS, abi, provider);
+const client = createPublicClient({ transport: http(RPC_URL) });
+
 const dataFeedTimestamp = await (async () => {
     try {
-        return Number(await dataFeed.latestTimestamp());
+        const ts = await client.readContract({
+            address: CONTRACT_ADDRESS,
+            abi,
+            functionName: 'latestTimestamp',
+            args: [],
+        });
+        return Number(ts);
     } catch {
         return 10000000000000;
     }
@@ -97,43 +79,44 @@ const dataFeedTimestamp = await (async () => {
 const vwapPrices = await (async () => {
     try {
         const resp = await fetch(VWAP_PRICE_URL);
-
-        if (!resp.ok) {
-            return [];
-        }
-
+        if (!resp.ok) return [];
         return parseJSONL(await resp.text());
     } catch {
         return [];
     }
 })();
 
+// -------------------- 데이터 전처리 --------------------
+// - 피드의 최신 timestamp 이후의 레코드만 추림
+// - price → ORACLE_DECIMALS 스케일 bigint (parseUnits)
+// - timestamp → BigInt
+// - on-chain handleResponse가 (uint64 answer, uint64 timestamp) 순서로 읽으므로 그 순서로 push
 const { nums } = vwapPrices
-    .filter(p => p.timestamp > dataFeedTimestamp)
-    .reduce((acc, curr) => {
-        const priceBN = ethers.parseUnits(
-            Number(curr.price.toFixed(ORACLE_DECIMALS)).toString(),
-            ORACLE_DECIMALS
-        );
-        const timestampBN = BigInt(curr.timestamp);
+    .filter((p) => p.timestamp > dataFeedTimestamp)
+    .reduce(
+        (acc, curr) => {
+            const priceScaled = parseUnits(
+                Number(curr.price.toFixed(ORACLE_DECIMALS)).toString(),
+                ORACLE_DECIMALS,
+            );
 
-        acc.prices.push(priceBN);
-        acc.timestamps.push(timestampBN);
-        acc.nums.push(...[priceBN, timestampBN]);
-        return acc;
-    }, {
-        prices: [],
-        timestamps: [],
-        nums: [],
-    });
+            const ts = BigInt(curr.timestamp);
 
-// Nothing to update, just send zero length bytes to emit contract only
+            acc.prices.push(priceScaled);
+            acc.timestamps.push(ts);
+            acc.nums.push(priceScaled, ts);
+            return acc;
+        },
+        { prices: [], timestamps: [], nums: [] },
+    );
+
 if (!nums.length) {
-    return ethers.getBytes('0x01');
+    // ethers.getBytes('0x01') 대체 → viem hexToBytes
+    return hexToBytes('0x01');
 }
 
-const chunked = chunk(nums, 4)[0];
+const firstFour = chunk(nums, 4)[0];
 
-const encoded = ethers.solidityPacked(chunked.map(() => 'uint64'), chunked);
-
-return ethers.getBytes(encoded);
+const types = firstFour.map(() => 'uint64');
+const encodedHex = encodePacked(types, firstFour);
+return hexToBytes(encodedHex);

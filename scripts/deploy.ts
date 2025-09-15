@@ -1,19 +1,15 @@
-import { getSigners } from 'ethers-opt/hardhat/fixtures';
+import hre from 'hardhat';
 import { Logger } from 'logger-chain';
-import { Lock__factory } from '../typechain-types/index.js';
 
 const JAN_1ST_2030 = 1893456000;
 
 const logger = new Logger();
 
 async function deploy() {
-    const [owner] = await getSigners();
+    await hre.viem.getWalletClients();
+    const Lock = await hre.viem.deployContract('Lock', [JAN_1ST_2030]);
 
-    const Lock = await new Lock__factory(owner).deploy(JAN_1ST_2030);
-
-    await Lock.waitForDeployment();
-
-    logger.debug(`Deployed Lock ${Lock.target}`);
+    logger.debug(`Deployed Lock ${Lock.address}`);
 }
 
 deploy();
